@@ -1,473 +1,580 @@
+const API_URL = "https://inkspace-backend-epy5.onrender.com/api";
+const AUTH_URL = `${API_URL}/auth`;
+const BLOG_URL = `${API_URL}/blogs`;
 
-const $ = id => document.getElementById(id);
+const DEFAULT_IMAGE =
+  "https://images.unsplash.com/photo-1455390582262-044cdead277a?auto=format&fit=crop&w=900&q=85";
 
-const read = (key, fallback) => {
+let currentPage = "home";
+let authMode = "login";
+let editingBlogId = null;
+let blogs = [];
+
+// ================= HELPERS =================
+
+const $ = (id) => document.getElementById(id);
+
+function getToken() {
+  return localStorage.getItem("token");
+}
+
+function getUser() {
   try {
-    return JSON.parse(localStorage.getItem(key)) ?? fallback;
+    return JSON.parse(localStorage.getItem("user"));
   } catch {
-    return fallback;
+    return null;
   }
-};
-
-let users = read("bs_users", []);
-let blogs = read("bs_blogs", []);
-let session = read("bs_session", null);
-let editingId = null;
-
-// Demo articles
-if (blogs.length === 0) {
-  blogs = [
-    {
-      id: 101,
-      title: "The Future of Artificial Intelligence",
-      description: "Discover how AI is changing our everyday lives.",
-      category: "Technology",
-      image: "https://images.unsplash.com/photo-1677442136019-21780ecad995?w=800",
-      content: "Artificial Intelligence is transforming the modern world. It is changing education, healthcare, business and communication. Learning about AI can help us prepare for the future.",
-      author: "Admin",
-      authorId: null,
-      status: "Published",
-      date: "October 30, 2026"
-    },
-    {
-      id: 102,
-      title: "How to Become a Successful Programmer",
-      description: "Learn the habits and skills of great developers.",
-      category: "Programming",
-      image: "https://images.unsplash.com/photo-1516321318423-f06f85e504b3?w=800",
-      content: "Programming requires practice, patience and consistency. Start with basic concepts, build small projects and gradually improve your problem-solving skills.",
-      author: "Admin",
-      authorId: null,
-      status: "Published",
-      date: "October 30, 2026"
-    },
-    {
-      id: 103,
-      title: "The Importance of Education",
-      description: "Education creates opportunities for everyone.",
-      category: "Education",
-      image: "https://images.unsplash.com/photo-1503676260728-1c00da094a0b?w=800",
-      content: "Education gives us knowledge, confidence and the ability to make informed decisions. Learning should continue throughout life.",
-      author: "Admin",
-      authorId: null,
-      status: "Published",
-      date: "October 30, 2026"
-    }
-  ];
-
-  localStorage.setItem("bs_blogs", JSON.stringify(blogs));
 }
 
-// SAVE DATA
-function saveData() {
-  localStorage.setItem("bs_users", JSON.stringify(users));
-  localStorage.setItem("bs_blogs", JSON.stringify(blogs));
-  localStorage.setItem("bs_session", JSON.stringify(session));
+function isLoggedIn() {
+  return Boolean(getToken());
 }
 
-// SAFE HTML
-function safe(value = "") {
-  return String(value).replace(/[&<>"']/g, char => ({
+function escapeHTML(value = "") {
+  return String(value).replace(/[&<>"']/g, (char) => ({
     "&": "&amp;",
     "<": "&lt;",
     ">": "&gt;",
     '"': "&quot;",
-    "'": "&#39;"
+    "'": "&#039;"
   })[char]);
 }
 
-// TOAST MESSAGE
-function toast(message) {
-  $("toast").textContent = message;
-  $("toast").classList.add("show");
+function showToast(message) {
+  const toast = $("toast");
+  toast.textContent = message;
+  toast.classList.add("show");
 
-  setTimeout(() => $("toast").classList.remove("show"), 2500);
+  setTimeout(() => toast.classList.remove("show"), 2800);
 }
 
-// NAVIGATION
-function navigate(page, section) {
-  if (["dashboard", "create"].includes(page) && !session) {
-    toast("Please login to continue!");
-    page = "login";
+function showMessage(id, message, success = false) {
+  const element = $(id);
+  element.textContent = message;
+  element.style.color = success ? "#16834a" : "#d43d52";
+}
+
+function formatDate(date) {
+  if (!date) return "";
+  return new Date(date).toLocaleDateString("en-IN", {
+    day: "numeric",
+    month: "short",
+    year: "numeric"
+  });
+}
+
+// ================= API REQUEST =================
+
+async function apiRequest(url, options = {}) {
+  const headers = {
+    ...(options.body ? { "Content-Type": "application/json" } : {}),
+    ...(options.headers || {})
+  };
+
+  if (getToken()) {
+    headers.Authorization = `Bearer ${getToken()}`;
   }
 
-  document.querySelectorAll(".page").forEach(p =>
-    p.classList.remove("active")
+  const response = await fetch(url, {
+    ...options,
+    headers
+  });
+
+  let data;
+
+  try {
+    data = await response.json();
+  } catch {
+    throw new Error("Invalid server response");
+  }
+
+  if (!response.ok || data.success === false) {
+    throw new Error(data.message || "Something went wrong");
+  }
+
+  return data;
+}
+
+// ================= HEADER =================
+
+function updateHeader() {
+  const user = getUser();
+
+  $("loginBtn").classList.toggle("hidden", isLoggedIn());
+  $("registerBtn").classList.toggle("hidden", isLoggedIn());
+  $("userArea").classList.toggle("hidden", !isLoggedIn());
+  $("myBlogsLink").classList.toggle("hidden", !isLoggedIn());
+
+  $("userName").textContent = user?.name || "";
+
+  $("createBlogBtn").classList.toggle(
+    "hidden",
+    !isLoggedIn()
   );
-
-  $(page).classList.add("active");
-  $("navigation").classList.remove("open");
-
-  updateNavbar();
-
-  if (page === "home") renderHome();
-  if (page === "dashboard") renderDashboard();
-
-  window.scrollTo({ top: 0, behavior: "smooth" });
-
-  if (section) {
-    setTimeout(() => {
-      $(section).scrollIntoView({ behavior: "smooth" });
-    }, 100);
-  }
 }
 
-function scrollToBlogs() {
-  $("blogs").scrollIntoView({ behavior: "smooth" });
+// ================= MODALS =================
+
+function openModal(id) {
+  $(id).classList.remove("hidden");
 }
 
-function toggleMenu() {
-  $("navigation").classList.toggle("open");
+function closeModal(id) {
+  $(id).classList.add("hidden");
 }
 
-// NAVBAR
-function updateNavbar() {
-  const loggedIn = !!session;
-
-  $("loginNav").classList.toggle("hidden", loggedIn);
-  $("registerNav").classList.toggle("hidden", loggedIn);
-  $("dashboardNav").classList.toggle("hidden", !loggedIn);
-  $("logoutNav").classList.toggle("hidden", !loggedIn);
-}
-
-// DARK MODE
-function toggleTheme() {
-  document.body.classList.toggle("dark");
-
-  const isDark = document.body.classList.contains("dark");
-
-  localStorage.setItem("bs_theme", isDark ? "dark" : "light");
-  document.querySelector(".theme-button").textContent =
-    isDark ? "☀" : "☾";
-}
-
-if (localStorage.getItem("bs_theme") === "dark") {
-  document.body.classList.add("dark");
-  document.querySelector(".theme-button").textContent = "☀";
-}
-
-// REGISTER
-$("registerForm").addEventListener("submit", function(e) {
-  e.preventDefault();
-
-  const name = $("regName").value.trim();
-  const email = $("regEmail").value.trim().toLowerCase();
-  const password = $("regPassword").value;
-  const confirm = $("confirmPassword").value;
-
-  if (password.length < 6) {
-    toast("Password must have at least 6 characters.");
-    return;
-  }
-
-  if (password !== confirm) {
-    toast("Passwords do not match!");
-    return;
-  }
-
-  if (users.some(u => u.email === email)) {
-    toast("Email already registered!");
-    return;
-  }
-
-  const user = {
-    id: Date.now(),
-    name,
-    email,
-    password
-  };
-
-  users.push(user);
-
-  session = {
-    id: user.id,
-    name: user.name,
-    email: user.email
-  };
-
-  saveData();
-  this.reset();
-
-  toast("Registration successful!");
-  navigate("dashboard");
+document.querySelectorAll("[data-close]").forEach((button) => {
+  button.addEventListener("click", () => {
+    closeModal(button.dataset.close);
+  });
 });
 
-// LOGIN
-$("loginForm").addEventListener("submit", function(e) {
-  e.preventDefault();
-
-  const email = $("loginEmail").value.trim().toLowerCase();
-  const password = $("loginPassword").value;
-
-  const user = users.find(u =>
-    u.email === email && u.password === password
-  );
-
-  if (!user) {
-    toast("Invalid email or password!");
-    return;
-  }
-
-  session = {
-    id: user.id,
-    name: user.name,
-    email: user.email
-  };
-
-  saveData();
-  this.reset();
-
-  toast("Login successful!");
-  navigate("dashboard");
+document.querySelectorAll(".modal").forEach((modal) => {
+  modal.addEventListener("click", (event) => {
+    if (event.target === modal) {
+      modal.classList.add("hidden");
+    }
+  });
 });
 
-// LOGOUT
-function logout() {
-  session = null;
-  saveData();
-  toast("You have logged out.");
-  navigate("home");
-}
+// ================= AUTHENTICATION =================
 
-// RENDER HOME BLOGS
-function renderHome() {
-  const search = $("search").value.toLowerCase().trim();
-  const category = $("filter").value;
+function openAuth(mode = "login") {
+  authMode = mode;
 
-  const filtered = blogs.filter(blog =>
-    blog.status === "Published" &&
-    (
-      blog.title.toLowerCase().includes(search) ||
-      blog.description.toLowerCase().includes(search) ||
-      blog.content.toLowerCase().includes(search)
-    ) &&
-    (category === "All" || blog.category === category)
+  $("authForm").reset();
+  showMessage("authMessage", "");
+
+  $("authTitle").textContent =
+    mode === "login" ? "Login" : "Create Account";
+
+  $("authSubtitle").textContent =
+    mode === "login"
+      ? "Continue your writing journey."
+      : "Join InkSpace and share your stories.";
+
+  $("authSubmit").textContent =
+    mode === "login" ? "Login" : "Register";
+
+  $("nameGroup").classList.toggle(
+    "hidden",
+    mode === "login"
   );
 
-  if (filtered.length === 0) {
-    $("blogGrid").innerHTML =
-      '<div class="empty">No articles found. Try another search.</div>';
-    return;
-  }
+  $("authName").required = mode === "register";
 
-  $("blogGrid").innerHTML = filtered.map(blog => `
-    <div class="blog-card">
-      <img src="${safe(blog.image || 'https://images.unsplash.com/photo-1455390582262-044cdead277a?w=800')}"
-           alt="${safe(blog.title)}"
-           onerror="this.onerror=null;this.src='https://images.unsplash.com/photo-1455390582262-044cdead277a?w=800'">
+  $("switchText").innerHTML =
+    mode === "login"
+      ? `Don't have an account? <a href="#" id="switchAuth">Register</a>`
+      : `Already have an account? <a href="#" id="switchAuth">Login</a>`;
 
-      <div class="blog-info">
-        <span class="category">${safe(blog.category)}</span>
-        <h3>${safe(blog.title)}</h3>
-        <p>${safe(blog.description)}</p>
+  $("switchAuth").addEventListener("click", (event) => {
+    event.preventDefault();
+    openAuth(authMode === "login" ? "register" : "login");
+  });
 
-        <div class="blog-meta">
-          By ${safe(blog.author)} · ${safe(blog.date)}
-        </div>
-
-        <button class="read-btn" onclick="readBlog(${blog.id})">
-          Read Article →
-        </button>
-      </div>
-    </div>
-  `).join("");
+  openModal("authModal");
 }
 
-// READ BLOG
-function readBlog(id) {
-  const blog = blogs.find(b =>
-    b.id === id && b.status === "Published"
-  );
+$("loginBtn").addEventListener("click", () => openAuth("login"));
+$("registerBtn").addEventListener("click", () => openAuth("register"));
 
-  if (!blog) return;
+$("authForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
 
-  $("articleDetails").innerHTML = `
-    <span class="category">${safe(blog.category)}</span>
-    <h1>${safe(blog.title)}</h1>
+  const name = $("authName").value.trim();
+  const email = $("authEmail").value.trim().toLowerCase();
+  const password = $("authPassword").value;
 
-    <div class="blog-meta">
-      By ${safe(blog.author)} · ${safe(blog.date)}
-    </div>
+  const endpoint =
+    authMode === "login" ? "/login" : "/register";
 
-    <img src="${safe(blog.image || 'https://images.unsplash.com/photo-1455390582262-044cdead277a?w=800')}"
-         alt="${safe(blog.title)}">
+  const body =
+    authMode === "login"
+      ? { email, password }
+      : { name, email, password };
 
-    <h3>${safe(blog.description)}</h3>
-    <p>${safe(blog.content)}</p>
-  `;
+  $("authSubmit").disabled = true;
+  $("authSubmit").textContent = "Please wait...";
 
-  navigate("details");
-}
+  try {
+    const data = await apiRequest(`${AUTH_URL}${endpoint}`, {
+      method: "POST",
+      body: JSON.stringify(body)
+    });
 
-// NEW BLOG
-function newBlog() {
-  editingId = null;
-  $("blogForm").reset();
-  $("editorHeading").textContent = "Create Your Blog";
-  navigate("create");
-}
+    if (authMode === "register") {
+      showMessage(
+        "authMessage",
+        "Registration successful! Please login.",
+        true
+      );
 
-// CREATE OR EDIT BLOG
-function saveBlog(status) {
-  if (!session) {
-    navigate("login");
-    return;
-  }
+      $("authForm").reset();
 
-  const title = $("blogTitle").value.trim();
-  const description = $("blogDescription").value.trim();
-  const category = $("blogCategory").value;
-  const image = $("blogImage").value.trim();
-  const content = $("blogContent").value.trim();
-
-  if (!title || !description || !category || !content) {
-    toast("Please fill in all required fields!");
-    return;
-  }
-
-  if (editingId !== null) {
-    const index = blogs.findIndex(b =>
-      b.id === editingId && b.authorId === session.id
-    );
-
-    if (index === -1) {
-      toast("Blog not found!");
+      setTimeout(() => openAuth("login"), 1000);
       return;
     }
 
-    blogs[index] = {
-      ...blogs[index],
-      title,
-      description,
-      category,
-      image,
-      content,
-      status
-    };
+    if (!data.token) {
+      throw new Error("Login token was not received");
+    }
 
-  } else {
-    blogs.unshift({
-      id: Date.now(),
-      title,
-      description,
-      category,
-      image,
-      content,
-      author: session.name,
-      authorId: session.id,
-      status,
-      date: new Date().toLocaleDateString()
-    });
+    localStorage.setItem("token", data.token);
+    localStorage.setItem("user", JSON.stringify(data.user));
+
+    closeModal("authModal");
+    updateHeader();
+
+    showToast("Login successful!");
+
+    await loadBlogs();
+
+  } catch (error) {
+    showMessage("authMessage", error.message);
+  } finally {
+    $("authSubmit").disabled = false;
+    $("authSubmit").textContent =
+      authMode === "login" ? "Login" : "Register";
   }
-
-  saveData();
-
-  $("blogForm").reset();
-  editingId = null;
-
-  toast(status === "Published"
-    ? "Your blog has been published!"
-    : "Your draft has been saved!");
-
-  navigate("dashboard");
-}
-
-// PUBLISH
-$("blogForm").addEventListener("submit", function(e) {
-  e.preventDefault();
-  saveBlog("Published");
 });
 
-// EDIT BLOG
-function editBlog(id) {
-  const blog = blogs.find(b =>
-    b.id === id && b.authorId === session.id
-  );
+// ================= LOGOUT =================
 
-  if (!blog) return;
+$("logoutBtn").addEventListener("click", () => {
+  localStorage.removeItem("token");
+  localStorage.removeItem("user");
 
-  editingId = id;
+  updateHeader();
+  showPage("home");
 
-  $("blogTitle").value = blog.title;
-  $("blogDescription").value = blog.description;
-  $("blogCategory").value = blog.category;
-  $("blogImage").value = blog.image || "";
-  $("blogContent").value = blog.content;
+  showToast("Logged out successfully!");
+});
 
-  $("editorHeading").textContent = "Edit Your Blog";
+// ================= PAGE NAVIGATION =================
 
-  navigate("create");
-}
-
-// DELETE BLOG
-function deleteBlog(id) {
-  const blog = blogs.find(b =>
-    b.id === id && b.authorId === session.id
-  );
-
-  if (!blog) return;
-
-  if (!confirm("Are you sure you want to delete this blog?")) {
+async function showPage(page) {
+  if (page === "myblogs" && !isLoggedIn()) {
+    openAuth("login");
     return;
   }
 
-  blogs = blogs.filter(b => b.id !== id);
+  currentPage = page;
 
-  saveData();
-  renderDashboard();
-  toast("Blog deleted successfully!");
+  $("hero").classList.toggle("hidden", page !== "home");
+  document.querySelector(".features").classList.toggle(
+    "hidden",
+    page !== "home"
+  );
+
+  $("sectionTitle").textContent =
+    page === "myblogs"
+      ? "My Blogs"
+      : page === "blogs"
+        ? "Explore Blogs"
+        : "Latest Stories";
+
+  $("statusFilter").classList.toggle(
+    "hidden",
+    page !== "myblogs"
+  );
+
+  document.querySelectorAll(".nav-link").forEach((link) => {
+    link.classList.toggle(
+      "active",
+      link.dataset.page === page
+    );
+  });
+
+  $("statusFilter").value = "";
+
+  await loadBlogs();
 }
 
-// DASHBOARD
-function renderDashboard() {
-  if (!session) return;
+document.querySelectorAll(".nav-link").forEach((link) => {
+  link.addEventListener("click", (event) => {
+    event.preventDefault();
+    showPage(link.dataset.page);
+  });
+});
 
-  $("welcomeName").textContent = session.name;
+$("exploreBtn").addEventListener("click", () => showPage("blogs"));
 
-  const myBlogs = blogs.filter(b => b.authorId === session.id);
+$("writeHeroBtn").addEventListener("click", () => {
+  if (!isLoggedIn()) {
+    openAuth("login");
+    return;
+  }
 
-  $("totalBlogs").textContent = myBlogs.length;
+  openBlogModal();
+});
 
-  $("publishedBlogs").textContent =
-    myBlogs.filter(b => b.status === "Published").length;
+$("createBlogBtn").addEventListener("click", () => {
+  openBlogModal();
+});
 
-  $("draftBlogs").textContent =
-    myBlogs.filter(b => b.status === "Draft").length;
+// ================= LOAD BLOGS =================
 
-  if (myBlogs.length === 0) {
-    $("myBlogs").innerHTML = `
-      <tr>
-        <td colspan="4" class="empty">
-          No blogs yet. Click Create Blog to get started!
-        </td>
-      </tr>
+async function loadBlogs() {
+  $("blogContainer").innerHTML =
+    `<div class="loading">Loading articles...</div>`;
+
+  try {
+    const endpoint =
+      currentPage === "myblogs"
+        ? `${BLOG_URL}/my`
+        : BLOG_URL;
+
+    const data = await apiRequest(endpoint);
+
+    blogs = Array.isArray(data.blogs) ? data.blogs : [];
+
+    renderBlogs();
+
+  } catch (error) {
+    $("blogContainer").innerHTML = `
+      <div class="empty-state">
+        ${escapeHTML(error.message)}
+      </div>
+    `;
+  }
+}
+
+// ================= RENDER BLOGS =================
+
+function renderBlogs() {
+  const search = $("searchInput").value.toLowerCase().trim();
+  const category = $("categoryFilter").value;
+  const status = $("statusFilter").value;
+
+  let filteredBlogs = blogs.filter((blog) => {
+    const matchesSearch =
+      (blog.title || "").toLowerCase().includes(search) ||
+      (blog.description || "").toLowerCase().includes(search) ||
+      (blog.content || "").toLowerCase().includes(search);
+
+    const matchesCategory =
+      !category || blog.category === category;
+
+    const matchesStatus =
+      !status || blog.status === status;
+
+    return matchesSearch && matchesCategory && matchesStatus;
+  });
+
+  if (!filteredBlogs.length) {
+    $("blogContainer").innerHTML = `
+      <div class="empty-state">
+        <h3>No blogs found</h3>
+        <p>Try another search or create a new story.</p>
+      </div>
     `;
     return;
   }
 
-  $("myBlogs").innerHTML = myBlogs.map(blog => `
-    <tr>
-      <td><strong>${safe(blog.title)}</strong></td>
-      <td>${safe(blog.category)}</td>
-      <td>
-        <span class="status ${blog.status === "Draft" ? "draft" : ""}">
-          ${safe(blog.status)}
-        </span>
-      </td>
-      <td>
-        <button class="action-btn" onclick="editBlog(${blog.id})">
-          Edit
-        </button>
-        <button class="action-btn delete-btn"
-          onclick="deleteBlog(${blog.id})">
-          Delete
-        </button>
-      </td>
-    </tr>
-  `).join("");
+  $("blogContainer").innerHTML = filteredBlogs.map((blog) => {
+    const image = escapeHTML(blog.image || DEFAULT_IMAGE);
+    const title = escapeHTML(blog.title);
+    const description = escapeHTML(blog.description);
+    const category = escapeHTML(blog.category);
+    const author = escapeHTML(blog.author || "Anonymous");
+    const date = formatDate(blog.createdAt);
+
+    const actions = currentPage === "myblogs"
+      ? `
+        <div class="card-actions">
+          <button class="small-btn" data-action="edit" data-id="${escapeHTML(blog._id)}">Edit</button>
+          <button class="small-btn delete" data-action="delete" data-id="${escapeHTML(blog._id)}">Delete</button>
+        </div>
+      `
+      : "";
+
+    return `
+      <article class="blog-card">
+        <img
+          class="blog-cover"
+          src="${image}"
+          alt="${title}"
+          onerror="this.src='${DEFAULT_IMAGE}'"
+        >
+
+        <div class="blog-card-body">
+          <span class="blog-category">${category}</span>
+
+          <h3>${title}</h3>
+
+          <p>${description}</p>
+
+          <div class="blog-meta">
+            <span>${author}</span>
+            <span>${date}</span>
+          </div>
+
+          <div class="card-actions">
+            <button class="small-btn" data-action="view" data-id="${escapeHTML(blog._id)}">
+              Read More
+            </button>
+            ${actions}
+          </div>
+
+          ${currentPage === "myblogs" ? `
+            <span class="blog-category ${blog.status === "Draft" ? "status-draft" : ""}">
+              ${escapeHTML(blog.status)}
+            </span>
+          ` : ""}
+        </div>
+      </article>
+    `;
+  }).join("");
 }
 
-// INITIALIZE
-updateNavbar();
-renderHome();
-navigate("home");
+$("searchInput").addEventListener("input", renderBlogs);
+$("categoryFilter").addEventListener("change", renderBlogs);
+$("statusFilter").addEventListener("change", renderBlogs);
+
+// ================= BLOG DETAILS =================
+
+function viewBlog(id) {
+  const blog = blogs.find((item) => item._id === id);
+
+  if (!blog) return;
+
+  $("detailImage").src = blog.image || DEFAULT_IMAGE;
+  $("detailCategory").textContent = blog.category || "";
+  $("detailTitle").textContent = blog.title || "";
+  $("detailMeta").textContent =
+    `By ${blog.author || "Anonymous"} • ${formatDate(blog.createdAt)}`;
+
+  $("detailDescription").textContent = blog.description || "";
+  $("detailContent").textContent = blog.content || "";
+
+  openModal("detailModal");
+}
+
+// ================= CREATE / EDIT BLOG =================
+
+function openBlogModal(blog = null) {
+  if (!isLoggedIn()) {
+    openAuth("login");
+    return;
+  }
+
+  editingBlogId = blog ? blog._id : null;
+
+  $("blogForm").reset();
+  showMessage("blogMessage", "");
+
+  $("blogModalTitle").textContent =
+    blog ? "Edit Your Story" : "Create a Story";
+
+  $("saveBlogBtn").textContent =
+    blog ? "Update Story" : "Publish Story";
+
+  if (blog) {
+    $("blogTitle").value = blog.title || "";
+    $("blogDescription").value = blog.description || "";
+    $("blogCategory").value = blog.category || "";
+    $("blogImage").value = blog.image || "";
+    $("blogContent").value = blog.content || "";
+    $("blogStatus").value = blog.status || "Published";
+  }
+
+  openModal("blogModal");
+}
+
+function editBlog(id) {
+  const blog = blogs.find((item) => item._id === id);
+  if (blog) openBlogModal(blog);
+}
+
+$("blogForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+
+  const body = {
+    title: $("blogTitle").value.trim(),
+    description: $("blogDescription").value.trim(),
+    category: $("blogCategory").value,
+    image: $("blogImage").value.trim(),
+    content: $("blogContent").value.trim(),
+    status: $("blogStatus").value
+  };
+
+  $("saveBlogBtn").disabled = true;
+  $("saveBlogBtn").textContent = "Saving...";
+
+  try {
+    const url = editingBlogId
+      ? `${BLOG_URL}/${editingBlogId}`
+      : BLOG_URL;
+
+    const method = editingBlogId ? "PUT" : "POST";
+
+    const data = await apiRequest(url, {
+      method,
+      body: JSON.stringify(body)
+    });
+
+    closeModal("blogModal");
+
+    showToast(
+      data.message ||
+      (editingBlogId ? "Blog updated!" : "Blog created!")
+    );
+
+    await loadBlogs();
+
+  } catch (error) {
+    showMessage("blogMessage", error.message);
+  } finally {
+    $("saveBlogBtn").disabled = false;
+    $("saveBlogBtn").textContent =
+      editingBlogId ? "Update Story" : "Publish Story";
+  }
+});
+
+// ================= DELETE BLOG =================
+
+async function deleteBlog(id) {
+  const confirmed = confirm(
+    "Are you sure you want to delete this blog?"
+  );
+
+  if (!confirmed) return;
+
+  try {
+    const data = await apiRequest(`${BLOG_URL}/${id}`, {
+      method: "DELETE"
+    });
+
+    showToast(data.message || "Blog deleted successfully!");
+
+    await loadBlogs();
+
+  } catch (error) {
+    showToast(error.message);
+  }
+}
+
+// ================= CARD BUTTON EVENTS =================
+
+$("blogContainer").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-action]");
+
+  if (!button) return;
+
+  const id = button.dataset.id;
+  const action = button.dataset.action;
+
+  if (action === "view") viewBlog(id);
+  if (action === "edit") editBlog(id);
+  if (action === "delete") deleteBlog(id);
+});
+
+// ================= INITIALIZE =================
+
+async function initializeApp() {
+  updateHeader();
+  await showPage("home");
+}
+
+initializeApp();
